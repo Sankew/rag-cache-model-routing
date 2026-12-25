@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 from time import perf_counter
-from typing import Any
+from typing import Any, Iterable
 
 from .access import ACLStore, can_read, payload_prefilter, secure_retrieve
 from .baseline import Embedder, Generator, MemoryIndex
@@ -18,6 +20,12 @@ class ServiceResult:
     cache_status: str
     route_reason: str
     latency_ms: float
+
+
+def evidence_digest(chunks: Iterable[Chunk]) -> str:
+    """Identify the retrieved text itself. A version number is not enough: it can be ingested again with new text."""
+    content = sorted((chunk.chunk_id, chunk.text) for chunk in chunks)
+    return hashlib.sha256(json.dumps(content).encode()).hexdigest()
 
 
 class SecureRAGService:
@@ -54,8 +62,9 @@ class SecureRAGService:
         chunks = secure_retrieve(principal, (row.chunk for row in ranked), self.acl_store, limit=self.top_k)
         score_by_id = {row.chunk.chunk_id: row.score for row in ranked}
         evidence = [ScoredChunk(chunk, score_by_id[chunk.chunk_id]) for chunk in chunks]
+        # Keyed on this answer's evidence, not the index-wide revision, so writing another document keeps the entry.
         cache_args: dict[str, Any] = dict(
-            corpus_revision="demo-v1", index_revision=str(self.index.revision),
+            corpus_revision="demo-v1", index_revision=evidence_digest(chunks) if self.cache is not None else "",
             pipeline_revision="cache-router-v1", embedding=vector,
         )
         if self.cache is not None:
