@@ -1,7 +1,7 @@
 from dataclasses import replace
 
 from rag_portfolio.access import ACLStore
-from rag_portfolio.baseline import HashingEmbedder, MemoryIndex, ingest_document
+from rag_portfolio.baseline import ExtractiveDemoGenerator, HashingEmbedder, MemoryIndex, ingest_document
 from rag_portfolio.domain import ACL, Answer, Citation, Principal
 from rag_portfolio.optimization import AnswerCache, ModelPrice, ModelRouter, OptimizationMetrics
 from rag_portfolio.service import SecureRAGService
@@ -79,3 +79,52 @@ def test_uncited_escalation_abstains_and_counts_both_calls():
 
     repeated = service.answer(user, "How many annual leave days?")
     assert repeated.cache_status == "miss"
+
+
+def cached_service():
+    embedder, index, store = HashingEmbedder(), MemoryIndex(), ACLStore()
+    acl = ACL("tenant", frozenset({"staff"}), frozenset())
+
+    def write(name, text):
+        chunks = ingest_document(name, text, acl, embedder)
+        index.upsert(chunks)
+        if store.get(chunks[0].document_id) is None:
+            store.update(chunks[0].document_id, acl)
+    write("leave", "Annual leave is 20 days per year.")
+    service = SecureRAGService(
+        index=index, acl_store=store, embedder=embedder,
+        generators={"strong": ExtractiveDemoGenerator()}, default_model="strong", top_k=1,
+        cache=AnswerCache(acl_store=store),
+    )
+    return service, write
+
+
+USER = Principal("alice", "tenant", frozenset({"staff"}))
+LEAVE = "How many annual leave days per year?"
+
+
+def test_unrelated_write_keeps_the_cached_answer_and_new_text_replaces_it():
+    service, write = cached_service()
+    assert service.answer(USER, LEAVE).cache_status == "miss"
+    write("parking", "Bays are numbered from one to forty.")
+    assert service.answer(USER, LEAVE).cache_status == "exact"
+    write("leave", "Annual leave is 25 days per year.")  # same version number, new text
+    changed = service.answer(USER, LEAVE)
+    assert changed.cache_status == "miss" and "25 days" in changed.answer.text
+    other = service.answer(Principal("bob", "tenant", frozenset({"staff"})), LEAVE)
+    assert other.cache_status == "miss"
+
+
+def test_text_replaced_during_a_request_is_not_answered_from_the_cache_later(monkeypatch):
+    service, write = cached_service()
+    query = service.index.query
+
+    def query_then_replace(*args, **kwargs):
+        hits = query(*args, **kwargs)
+        write("leave", "Annual leave is 25 days per year.")
+        return hits
+    monkeypatch.setattr(service.index, "query", query_then_replace)
+    assert "20 days" in service.answer(USER, LEAVE).answer.text
+    monkeypatch.setattr(service.index, "query", query)
+    later = service.answer(USER, LEAVE)
+    assert later.cache_status == "miss" and "25 days" in later.answer.text

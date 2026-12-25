@@ -17,7 +17,7 @@ flowchart LR
 ## How it works
 
 1. Retrieve candidate chunks and check each document against the current ACL store.
-2. Look for a cached answer within the same tenant, user, evidence versions, ACL revisions, and pipeline revisions. Check access again before serving a hit.
+2. Look for a cached answer within the same tenant, user, evidence versions and text, ACL revisions, and pipeline revisions. Writing an unrelated document does not clear it. Check access again before serving a hit.
 3. On a miss, route a single-document fact question to the lower-priced model ID. Route multi-document or complex questions to the stronger model ID. An uncited answer from the cheaper route can escalate to the stronger route. If the final answer is still uncited, return an abstention while counting both model calls.
 4. Validate citations, store only cited answers, and record latency, tokens, cache status, route reason, and estimated generation cost.
 
